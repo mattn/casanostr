@@ -52,15 +52,15 @@ emit_unexpired(const char *id, const char *raw, void *ud) {
 }
 
 bool
-store_query(const cJSON *filter,
+store_query(const cJSON *filter, const char *authed,
             int (*emit)(const char *id, const char *raw, void *ud), void *ud) {
   struct emit_ctx ctx = {emit, ud};
-  return g_be.query(filter, emit_unexpired, &ctx);
+  return g_be.query(filter, authed, emit_unexpired, &ctx);
 }
 
 bool
-store_count(const cJSON *filter, long long *out) {
-  return g_be.count(filter, out);
+store_count(const cJSON *filter, const char *authed, long long *out) {
+  return g_be.count(filter, authed, out);
 }
 
 bool

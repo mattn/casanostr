@@ -429,14 +429,6 @@ process_event(struct client *c, const cJSON *msg) {
   free(raw);
 }
 
-/* Cheap pre-check so the common event does not get parsed twice: only a
- * gift wrap can be withheld, and only those carry this kind. */
-static bool
-looks_like_gift_wrap(const char *raw) {
-  return strstr(raw, "\"kind\":1059") != NULL ||
-         strstr(raw, "\"kind\":21059") != NULL;
-}
-
 struct req_ctx {
   struct client *c;
   const char *subid;
@@ -450,12 +442,6 @@ req_emit(const char *id, const char *raw, void *ud) {
   int i;
   for (i = 0; i < rc->nseen; i++)
     if (strcmp(rc->seen[i], id) == 0) return 0;
-  if (looks_like_gift_wrap(raw)) {
-    cJSON *ev = cJSON_Parse(raw);
-    bool allowed = ev == NULL || may_see_gift_wrap(rc->c->authed, ev);
-    cJSON_Delete(ev);
-    if (!allowed) return 0;
-  }
   if (rc->nseen == rc->cap) {
     int ncap = rc->cap ? rc->cap * 2 : 64;
     void *ns = realloc(rc->seen, sizeof *rc->seen * ncap);
@@ -515,11 +501,12 @@ process_req(struct client *c, const cJSON *msg) {
   rc.subid = subid;
   if (n > 2) {
     for (i = 2; i < n; i++)
-      store_query(cJSON_GetArrayItem((cJSON *)msg, i), req_emit, &rc);
+      store_query(cJSON_GetArrayItem((cJSON *)msg, i), c->authed, req_emit,
+                  &rc);
   } else {
     cJSON *all = cJSON_CreateObject();
     if (all != NULL) {
-      store_query(all, req_emit, &rc);
+      store_query(all, c->authed, req_emit, &rc);
       cJSON_Delete(all);
     }
   }
@@ -556,7 +543,7 @@ process_count(struct client *c, const cJSON *msg) {
       send_closed(c->conn, subid, "invalid: filter is not an object");
       return;
     }
-    if (!store_count(ff, &one)) {
+    if (!store_count(ff, c->authed, &one)) {
       send_closed(c->conn, subid, "error: database failure");
       return;
     }
@@ -564,7 +551,7 @@ process_count(struct client *c, const cJSON *msg) {
   }
   if (n <= 2) {
     cJSON *all = cJSON_CreateObject();
-    bool ok = all != NULL && store_count(all, &total);
+    bool ok = all != NULL && store_count(all, c->authed, &total);
     cJSON_Delete(all);
     if (!ok) {
       send_closed(c->conn, subid, "error: database failure");

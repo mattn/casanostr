@@ -153,7 +153,10 @@ newer_exists(const char *pubkey, int kind, const char *d,
   return newer;
 }
 
-/* NIP-09: delete this pubkey's events referenced by "e" tags */
+/* NIP-09: delete this pubkey's events referenced by "e" tags.  NIP-59: a
+ * gift wrap may also be deleted by a recipient it is p-tagged to.  Anything
+ * else is skipped silently, so the reply does not reveal whether a gift
+ * wrap with that id exists. */
 static bool
 apply_deletion(const cJSON *ev, const char *pubkey) {
   const cJSON *tags = field(ev, "tags"), *t;
@@ -166,8 +169,11 @@ apply_deletion(const cJSON *ev, const char *pubkey) {
     tv = tn->next;
     if (tv == NULL || !cJSON_IsString(tv) || !nostr_is_hex(tv->valuestring, 64))
       continue;
-    if (!execf("DELETE FROM event WHERE id=%Q AND pubkey=%Q AND kind<>5",
-               tv->valuestring, pubkey))
+    if (!execf("DELETE FROM event WHERE id=%Q AND kind<>5 AND (pubkey=%Q"
+               " OR (kind=1059 AND EXISTS (SELECT 1 FROM tag WHERE"
+               " tag.event_id = event.id AND tag.name = 'p'"
+               " AND tag.value = %Q)))",
+               tv->valuestring, pubkey, pubkey))
       return false;
   }
   return true;
@@ -280,10 +286,20 @@ struct row {
 
 /* Append the filter's conditions to a query of the event table.  Sets
  * *none when the filter can match nothing and *limit when the filter
- * carries one. */
+ * carries one.  `authed` is the connection's NIP-42 pubkey ("" if none). */
 static void
-build_where(sqlite3_str *s, const cJSON *filter, int *limit, bool *none) {
+build_where(sqlite3_str *s, const cJSON *filter, const char *authed,
+            int *limit, bool *none) {
   const cJSON *f;
+  /* NIP-17/59: gift wraps are withheld in the query itself, so hidden ones
+   * neither use up a limit nor show in a COUNT */
+  if (authed[0] == '\0')
+    sqlite3_str_appendall(s, " AND kind NOT IN (1059, 21059)");
+  else
+    sqlite3_str_appendf(s, " AND (kind NOT IN (1059, 21059) OR EXISTS"
+                           " (SELECT 1 FROM tag WHERE tag.event_id = event.id"
+                           " AND tag.name = 'p' AND tag.value = %Q))",
+                        authed);
   for (f = filter->child; f != NULL; f = f->next) {
     const char *key = f->string;
     const cJSON *e;
@@ -350,7 +366,7 @@ build_where(sqlite3_str *s, const cJSON *filter, int *limit, bool *none) {
 }
 
 static bool
-db_query(const cJSON *filter,
+db_query(const cJSON *filter, const char *authed,
          int (*emit)(const char *id, const char *raw, void *ud), void *ud) {
   sqlite3_str *s;
   sqlite3_stmt *st = NULL;
@@ -366,7 +382,7 @@ db_query(const cJSON *filter,
   sqlite3_str_appendall(
       s, "SELECT id, pubkey, created_at, kind, tags, content, sig"
          " FROM event WHERE 1");
-  build_where(s, filter, &limit, &none);
+  build_where(s, filter, authed, &limit, &none);
   sqlite3_str_appendf(s, " ORDER BY created_at DESC, id ASC LIMIT %d", limit);
   sql = sqlite3_str_finish(s);
 
@@ -423,7 +439,7 @@ db_query(const cJSON *filter,
 }
 
 static bool
-db_count(const cJSON *filter, long long *out) {
+db_count(const cJSON *filter, const char *authed, long long *out) {
   sqlite3_str *s;
   sqlite3_stmt *st = NULL;
   char *sql;
@@ -436,7 +452,7 @@ db_count(const cJSON *filter, long long *out) {
   pthread_mutex_lock(&g_mutex);
   s = sqlite3_str_new(g_db);
   sqlite3_str_appendall(s, "SELECT count(*) FROM event WHERE 1");
-  build_where(s, filter, &limit, &none);
+  build_where(s, filter, authed, &limit, &none);
   sql = sqlite3_str_finish(s);
 
   if (sql == NULL) {
