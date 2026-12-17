@@ -154,7 +154,10 @@ newer_exists(const char *pubkey, int kind, const char *d,
   return newer;
 }
 
-/* NIP-09: delete this pubkey's events referenced by "e" tags */
+/* NIP-09: delete this pubkey's events referenced by "e" tags.  NIP-59: a
+ * gift wrap may also be deleted by a recipient it is p-tagged to.  Anything
+ * else is skipped silently, so the reply does not reveal whether a gift
+ * wrap with that id exists. */
 static bool
 apply_deletion(const cJSON *ev, const char *pubkey) {
   const cJSON *tags = field(ev, "tags"), *t;
@@ -170,7 +173,10 @@ apply_deletion(const cJSON *ev, const char *pubkey) {
       continue;
     vals[0] = tv->valuestring;
     vals[1] = pubkey;
-    if (!exec("DELETE FROM event WHERE id=$1 AND pubkey=$2 AND kind<>5",
+    if (!exec("DELETE FROM event WHERE id=$1 AND kind<>5 AND (pubkey=$2"
+              " OR (kind=1059 AND EXISTS (SELECT 1 FROM tag WHERE"
+              " tag.event_id = event.id AND tag.name = 'p'"
+              " AND tag.value = $2)))",
               2, vals))
       return false;
   }
@@ -363,10 +369,22 @@ struct row {
 
 /* Append the filter's conditions to a query of the event table.  Sets
  * *none when the filter can match nothing and *limit when the filter
- * carries one. */
+ * carries one.  `authed` is the connection's NIP-42 pubkey ("" if none). */
 static void
-build_where(struct buf *b, const cJSON *filter, int *limit, bool *none) {
+build_where(struct buf *b, const cJSON *filter, const char *authed,
+            int *limit, bool *none) {
   const cJSON *f;
+  /* NIP-17/59: gift wraps are withheld in the query itself, so hidden ones
+   * neither use up a limit nor show in a COUNT */
+  if (authed[0] == '\0') {
+    buf_add(b, " AND kind NOT IN (1059, 21059)");
+  } else {
+    buf_add(b, " AND (kind NOT IN (1059, 21059) OR EXISTS (SELECT 1 FROM tag"
+               " WHERE tag.event_id = event.id AND tag.name = 'p'"
+               " AND tag.value = ");
+    buf_addq(b, authed);
+    buf_add(b, "))");
+  }
   for (f = filter->child; f != NULL; f = f->next) {
     const char *key = f->string;
     const cJSON *e;
@@ -445,7 +463,7 @@ build_where(struct buf *b, const cJSON *filter, int *limit, bool *none) {
 }
 
 static bool
-db_query_try(const cJSON *filter,
+db_query_try(const cJSON *filter, const char *authed,
              int (*emit)(const char *id, const char *raw, void *ud),
              void *ud) {
   struct buf b = {NULL, 0, 0, false};
@@ -462,7 +480,7 @@ db_query_try(const cJSON *filter,
   }
   buf_add(&b, "SELECT id, pubkey, created_at, kind, tags::text, content, sig"
               " FROM event WHERE TRUE");
-  build_where(&b, filter, &limit, &none);
+  build_where(&b, filter, authed, &limit, &none);
   buf_addf(&b, " ORDER BY created_at DESC, id ASC LIMIT %d", limit);
 
   if (b.fail || b.s == NULL) {
@@ -511,7 +529,7 @@ db_query_try(const cJSON *filter,
 }
 
 static bool
-db_count_try(const cJSON *filter, long long *out) {
+db_count_try(const cJSON *filter, const char *authed, long long *out) {
   struct buf b = {NULL, 0, 0, false};
   int limit = 500;
   bool none = false, ok = true;
@@ -525,7 +543,7 @@ db_count_try(const cJSON *filter, long long *out) {
     return false;
   }
   buf_add(&b, "SELECT count(*) FROM event WHERE TRUE");
-  build_where(&b, filter, &limit, &none);
+  build_where(&b, filter, authed, &limit, &none);
 
   if (b.fail || b.s == NULL) {
     ok = false;
@@ -559,20 +577,20 @@ db_event(const cJSON *ev) {
 }
 
 static bool
-db_query(const cJSON *filter,
+db_query(const cJSON *filter, const char *authed,
          int (*emit)(const char *id, const char *raw, void *ud), void *ud) {
-  if (!db_query_try(filter, emit, ud)) {
+  if (!db_query_try(filter, authed, emit, ud)) {
     if (PQstatus(g_conn) == CONNECTION_OK) return false;
-    return db_query_try(filter, emit, ud);
+    return db_query_try(filter, authed, emit, ud);
   }
   return true;
 }
 
 static bool
-db_count(const cJSON *filter, long long *out) {
-  if (!db_count_try(filter, out)) {
+db_count(const cJSON *filter, const char *authed, long long *out) {
+  if (!db_count_try(filter, authed, out)) {
     if (PQstatus(g_conn) == CONNECTION_OK) return false;
-    return db_count_try(filter, out);
+    return db_count_try(filter, authed, out);
   }
   return true;
 }

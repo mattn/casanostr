@@ -127,6 +127,14 @@ def jrecv_for(ws, subid):
         return m
 
 
+def jrecv_count(ws, subid):
+    """Next COUNT (or CLOSED) for one subscription, skipping other traffic."""
+    while True:
+        m = jrecv(ws)
+        if m[0] in ("COUNT", "CLOSED") and m[1] == subid:
+            return m
+
+
 def jrecv_ok(ws):
     """Next OK frame, skipping any subscription traffic still in flight."""
     while True:
@@ -424,6 +432,52 @@ def main():
     r = jrecv_for(h, "gw3")
     assert r[0] == "EVENT" and r[2]["id"] == wrap["id"], \
         ("recipient could not read the gift wrap", r)
+
+    # the restriction lives in the query: a hidden gift wrap must not use up
+    # a limit slot, nor show up in a COUNT
+    older = json.loads(subprocess.run(
+        [gen_event, "-s", sk, "-k", "1", "-c", "older mention",
+         "-T", str(wrap["created_at"] - 10), "-t", "p=" + recipient],
+        capture_output=True, text=True, check=True).stdout)
+    jsend(a, ["EVENT", older])
+    r = jrecv_ok(a)
+    assert r[2] is True, r
+    jsend(g, ["REQ", "gw4", {"#p": [recipient], "limit": 1}])
+    r = jrecv_for(g, "gw4")
+    assert r[0] == "EVENT" and r[2]["id"] == older["id"], \
+        ("hidden gift wrap used up the limit", r)
+    assert jrecv_for(g, "gw4")[0] == "EOSE"
+    jsend(g, ["COUNT", "gc1", {"kinds": [1059], "#p": [recipient]}])
+    r = jrecv_count(g, "gc1")
+    assert r == ["COUNT", "gc1", {"count": 0}], ("COUNT leaked", r)
+    jsend(g, ["COUNT", "gc2", {"#p": [recipient]}])
+    r = jrecv_count(g, "gc2")
+    assert r == ["COUNT", "gc2", {"count": 1}], ("COUNT leaked", r)
+    jsend(h, ["COUNT", "gc3", {"#p": [recipient]}])
+    r = jrecv_count(h, "gc3")
+    assert r == ["COUNT", "gc3", {"count": 2}], r
+
+    # NIP-59: a stranger's deletion is skipped (and answered like one for a
+    # missing id); the recipient's deletion removes the gift wrap
+    stranger = subprocess.run(
+        [gen_event, "-k", "5", "-c", "", "-t", "e=" + wrap["id"]],
+        capture_output=True, text=True, check=True).stdout
+    jsend(a, ["EVENT", json.loads(stranger)])
+    r = jrecv_ok(a)
+    assert r[2] is True and r[3] == "", r
+    jsend(h, ["REQ", "gw5", {"ids": [wrap["id"]]}])
+    r = jrecv_for(h, "gw5")
+    assert r[0] == "EVENT", ("stranger deleted the gift wrap", r)
+    mine = subprocess.run(
+        [gen_event, "-s", recipient_sk, "-k", "5", "-c", "",
+         "-t", "e=" + wrap["id"]],
+        capture_output=True, text=True, check=True).stdout
+    jsend(h, ["EVENT", json.loads(mine)])
+    r = jrecv_ok(h)
+    assert r[2] is True, r
+    jsend(h, ["REQ", "gw6", {"ids": [wrap["id"]]}])
+    r = jrecv_for(h, "gw6")
+    assert r[0] == "EOSE", ("recipient could not delete the gift wrap", r)
     print("nip-17/59 gift wrap: ok")
 
     # NIP-62: a vanish request aimed at this relay drops the author's events

@@ -8,10 +8,10 @@ struct store_backend {
   bool (*init)(const char *path);
   void (*close)(void);
   store_result (*event)(const cJSON *ev);
-  bool (*query)(const cJSON *filter,
+  bool (*query)(const cJSON *filter, const char *authed,
                 int (*emit)(const char *id, const char *raw, void *ud),
                 void *ud);
-  bool (*count)(const cJSON *filter, long long *out);
+  bool (*count)(const cJSON *filter, const char *authed, long long *out);
   /* NIP-62: drop everything this pubkey published up to and including
    * `until`, except the vanish requests themselves. */
   bool (*vanish)(const char *pubkey, long long until);
