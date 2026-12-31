@@ -730,7 +730,7 @@ on_http_request(struct net_conn *conn, const char *method, const char *path,
     cJSON *j = cJSON_CreateObject();
     cJSON *lim = cJSON_CreateObject();
     char *s;
-    cJSON_AddStringToObject(j, "name", RELAY_NAME);
+    cJSON_AddStringToObject(j, "name", "Casanostr");
     cJSON_AddStringToObject(j, "description", RELAY_DESCRIPTION);
     cJSON_AddStringToObject(j, "software", RELAY_SOFTWARE);
     cJSON_AddStringToObject(j, "version", VERSION);

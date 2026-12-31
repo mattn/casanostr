@@ -38,7 +38,7 @@ python3 t/wstest.py "$PORT" "$EV1" "$EV2" "$BAD" \
   "$SK" "$GEN_EVENT" "$EV_PROTECTED"
 
 curl -sf -H 'Accept: application/nostr+json' "http://127.0.0.1:$PORT/" |
-  grep -q '"name":"casanostr"'
+  grep -q '"name":"Casanostr"'
 echo "nip-11: ok"
 
 # NIP-13 needs a relay that demands proof of work, so run a second one
